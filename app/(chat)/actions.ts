@@ -20,6 +20,16 @@ export async function generateTitleFromUserMessage({
 }: {
   message: UIMessage;
 }) {
+  // Safely derive a textual representation of the first user message.
+  // Older / alternate client payloads might omit parts or include non-text parts first.
+  const rawParts: any[] = Array.isArray((message as any).parts)
+    ? ((message as any).parts as any[])
+    : [];
+  const firstText = rawParts.find(
+    (p) => p && p.type === 'text' && typeof p.text === 'string' && p.text.trim().length > 0,
+  )?.text;
+  const fallbackText = firstText || (message as any).content || 'New Chat';
+
   const { text: title } = await generateText({
     model: myProvider.languageModel('title-model'),
     system: `\n
@@ -27,7 +37,7 @@ export async function generateTitleFromUserMessage({
     - ensure it is not more than 80 characters long
     - the title should be a summary of the user's message
     - do not use quotes or colons`,
-    prompt: JSON.stringify(message),
+    prompt: fallbackText.slice(0, 400),
   });
 
   return title;

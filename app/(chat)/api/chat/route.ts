@@ -23,6 +23,7 @@ import { createDocument } from '@/lib/ai/tools/create-document';
 import { updateDocument } from '@/lib/ai/tools/update-document';
 import { requestSuggestions } from '@/lib/ai/tools/request-suggestions';
 import { getWeather } from '@/lib/ai/tools/get-weather';
+import { queryGospelLibrary } from '@/lib/ai/tools/mcp-gospel-library';
 import { isProductionEnvironment } from '@/lib/constants';
 import { myProvider } from '@/lib/ai/providers';
 import { entitlementsByUserType } from '@/lib/ai/entitlements';
@@ -164,6 +165,7 @@ export async function POST(request: Request) {
                   'createDocument',
                   'updateDocument',
                   'requestSuggestions',
+                  'queryGospelLibrary',
                 ],
           experimental_transform: smoothStream({ chunking: 'word' }),
           tools: {
@@ -174,6 +176,7 @@ export async function POST(request: Request) {
               session,
               dataStream,
             }),
+            queryGospelLibrary,
           },
           experimental_telemetry: {
             isEnabled: isProductionEnvironment,
@@ -222,6 +225,8 @@ export async function POST(request: Request) {
     if (error instanceof ChatSDKError) {
       return error.toResponse();
     }
+    console.error('Unhandled error in /api/chat POST', error);
+  return new ChatSDKError('bad_request:chat', 'Unhandled internal error').toResponse();
   }
 }
 
