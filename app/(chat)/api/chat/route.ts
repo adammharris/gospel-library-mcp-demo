@@ -3,7 +3,7 @@ import {
   createUIMessageStream,
   JsonToSseTransformStream,
   smoothStream,
-  stepCountIs,
+  // stepCountIs,   // removed: can prematurely end generations before any visible output
   streamText,
 } from 'ai';
 import { auth, type UserType } from '@/app/(auth)/auth';
@@ -38,6 +38,7 @@ import { ChatSDKError } from '@/lib/errors';
 import type { ChatMessage } from '@/lib/types';
 import type { ChatModel } from '@/lib/ai/models';
 import type { VisibilityType } from '@/components/visibility-selector';
+import { xai } from '@ai-sdk/xai';
 
 export const maxDuration = 60;
 
@@ -152,45 +153,125 @@ export async function POST(request: Request) {
 
     const stream = createUIMessageStream({
       execute: ({ writer: dataStream }) => {
-        const result = streamText({
-          model: myProvider.languageModel(selectedChatModel),
-          system: systemPrompt({ selectedChatModel, requestHints }),
-          messages: convertToModelMessages(uiMessages),
-          stopWhen: stepCountIs(5),
-          experimental_activeTools:
-            selectedChatModel === 'chat-model-reasoning'
-              ? []
-              : [
-                  'getWeather',
-                  'createDocument',
-                  'updateDocument',
-                  'requestSuggestions',
-                  'queryGospelLibrary',
-                ],
-          experimental_transform: smoothStream({ chunking: 'word' }),
-          tools: {
-            getWeather,
-            createDocument: createDocument({ session, dataStream }),
-            updateDocument: updateDocument({ session, dataStream }),
-            requestSuggestions: requestSuggestions({
-              session,
-              dataStream,
-            }),
-            queryGospelLibrary,
-          },
-          experimental_telemetry: {
-            isEnabled: isProductionEnvironment,
-            functionId: 'stream-text',
-          },
+        console.log('[POST /api/chat] starting stream execution', {
+          chatId: id,
+          model: selectedChatModel,
+          messageCount: uiMessages.length,
         });
+        try {
+          const withTools = selectedChatModel !== 'chat-model-reasoning';
 
-        result.consumeStream();
+          const startStream = (enableTools: boolean) =>
+            streamText({
+              model: myProvider.languageModel(selectedChatModel),
+              system: systemPrompt({ selectedChatModel, requestHints }),
+              messages: convertToModelMessages(uiMessages),
+              experimental_activeTools:
+                enableTools && withTools
+                  ? [
+                      'getWeather',
+                      'createDocument',
+                      'updateDocument',
+                      'requestSuggestions',
+                      'queryGospelLibrary',
+                    ]
+                  : [],
+              experimental_transform: smoothStream({ chunking: 'word' }),
+              tools:
+                enableTools && withTools
+                  ? {
+                      getWeather,
+                      createDocument: createDocument({ session, dataStream }),
+                      updateDocument: updateDocument({ session, dataStream }),
+                      requestSuggestions: requestSuggestions({
+                        session,
+                        dataStream,
+                      }),
+                      queryGospelLibrary,
+                    }
+                  : undefined,
+              experimental_telemetry: {
+                isEnabled: isProductionEnvironment,
+                functionId: enableTools ? 'stream-text' : 'stream-text-no-tools',
+              },
+            });
 
-        dataStream.merge(
-          result.toUIMessageStream({
-            sendReasoning: true,
-          }),
-        );
+          let result = startStream(true);
+
+          try {
+            result.consumeStream();
+          } catch (inner) {
+            throw inner;
+          }
+
+          dataStream.merge(
+            result.toUIMessageStream({
+              sendReasoning: true,
+            }),
+          );
+        } catch (err: any) {
+          if (err?.name === 'AI_UnsupportedModelVersionError') {
+            console.warn('[POST /api/chat] Falling back to xAI model due to unsupported spec version for', selectedChatModel);
+            try {
+              const fallbackResult = streamText({
+                model: xai('grok-2-1212'),
+                system: systemPrompt({ selectedChatModel: 'chat-model', requestHints }),
+                messages: convertToModelMessages(uiMessages),
+                experimental_transform: smoothStream({ chunking: 'word' }),
+                tools: {
+                  getWeather,
+                  createDocument: createDocument({ session, dataStream }),
+                  updateDocument: updateDocument({ session, dataStream }),
+                  requestSuggestions: requestSuggestions({ session, dataStream }),
+                  queryGospelLibrary,
+                },
+                experimental_telemetry: {
+                  isEnabled: isProductionEnvironment,
+                  functionId: 'stream-text-fallback',
+                },
+              });
+              fallbackResult.consumeStream();
+              dataStream.merge(
+                fallbackResult.toUIMessageStream({
+                  sendReasoning: true,
+                }),
+              );
+              return; // success with fallback
+            } catch (fallbackError) {
+              console.error('[POST /api/chat] fallback streaming error', fallbackError);
+            }
+          } else {
+            // Retry logic: if OpenRouter lacks tool support, retry without tools once.
+            if (typeof err?.message === 'string' && err.message.includes('No endpoints found that support tool use')) {
+              console.warn('[POST /api/chat] Retrying without tools due to lack of tool support');
+              try {
+                const retryResult = streamText({
+                  model: myProvider.languageModel(selectedChatModel),
+                  system: systemPrompt({ selectedChatModel, requestHints }),
+                  messages: convertToModelMessages(uiMessages),
+                  experimental_activeTools: [],
+                  experimental_transform: smoothStream({ chunking: 'word' }),
+                  experimental_telemetry: {
+                    isEnabled: isProductionEnvironment,
+                    functionId: 'stream-text-retry-no-tools',
+                  },
+                });
+                retryResult.consumeStream();
+                dataStream.merge(
+                  retryResult.toUIMessageStream({
+                    sendReasoning: true,
+                  }),
+                );
+                return;
+              } catch (retryErr) {
+                console.error('[POST /api/chat] retry without tools failed', retryErr);
+              }
+            } else {
+              console.error('[POST /api/chat] streaming error', err);
+            }
+          }
+          // onError handler below will surface a user-friendly message.
+        }
       },
       generateId: generateUUID,
       onFinish: async ({ messages }) => {

@@ -1,8 +1,4 @@
-import {
-  customProvider,
-  extractReasoningMiddleware,
-  wrapLanguageModel,
-} from 'ai';
+import { customProvider } from 'ai';
 import { xai } from '@ai-sdk/xai';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import {
@@ -25,11 +21,13 @@ const openrouter = openrouterApiKey
     })
   : null;
 
-// Temporary adapter: the OpenRouter community provider currently exposes LanguageModelV1.
-// We cast to any to satisfy the LanguageModelV2 expectation of customProvider.
-// This works because the AI SDK consumes only doGenerate/doStream which are present.
-// If/when OpenRouter updates to V2, this shim can be removed.
-const adapt = (model: any) => model as any; // minimal shim
+// Ensure models have supportedUrls without stripping prototype methods.
+const withSupportedUrls = (model: any) => {
+  if (model && (model as any).supportedUrls == null) {
+    (model as any).supportedUrls = {};
+  }
+  return model as any;
+};
 
 export const myProvider = isTestEnvironment
   ? customProvider({
@@ -40,28 +38,15 @@ export const myProvider = isTestEnvironment
         'artifact-model': artifactModel,
       },
     })
-  : useOpenRouter && openrouter
+    : useOpenRouter && openrouter
     ? customProvider({
         languageModels: {
-          // OpenRouter model mapping. Using gpt-oss-20b for all textual tasks for now.
-          'chat-model': wrapLanguageModel({
-            model: adapt(openrouter.languageModel('gpt-oss-20b')),
-            middleware: [],
-          }),
-          'chat-model-reasoning': wrapLanguageModel({
-            model: adapt(openrouter.languageModel('gpt-oss-20b')),
-            middleware: extractReasoningMiddleware({ tagName: 'think' }),
-          }),
-          'title-model': wrapLanguageModel({
-            model: adapt(openrouter.languageModel('gpt-oss-20b')),
-            middleware: [],
-          }),
-          'artifact-model': wrapLanguageModel({
-            model: adapt(openrouter.languageModel('gpt-oss-20b')),
-            middleware: [],
-          }),
+          // Updated to use z-ai/glm-4.5-air:free (requested)
+          'chat-model': withSupportedUrls(openrouter.languageModel('z-ai/glm-4.5-air:free')),
+          'chat-model-reasoning': withSupportedUrls(openrouter.languageModel('z-ai/glm-4.5-air:free')),
+          'title-model': withSupportedUrls(openrouter.languageModel('z-ai/glm-4.5-air:free')),
+          'artifact-model': withSupportedUrls(openrouter.languageModel('z-ai/glm-4.5-air:free')),
         },
-        // Image model not (yet) provided by selected OpenRouter free model. Keep xAI image if XAI key present.
         imageModels: {
           'small-model': xai.imageModel('grok-2-image'),
         },
@@ -70,10 +55,7 @@ export const myProvider = isTestEnvironment
         // Fallback: original xAI configuration
         languageModels: {
           'chat-model': xai('grok-2-vision-1212'),
-          'chat-model-reasoning': wrapLanguageModel({
-            model: xai('grok-3-mini-beta'),
-            middleware: extractReasoningMiddleware({ tagName: 'think' }),
-          }),
+          'chat-model-reasoning': xai('grok-3-mini-beta'),
           'title-model': xai('grok-2-1212'),
           'artifact-model': xai('grok-2-1212'),
         },
